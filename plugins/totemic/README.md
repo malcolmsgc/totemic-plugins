@@ -68,6 +68,29 @@ settings files.
 
 To change a value later: `/plugin`, then configure `totemic`.
 
+### Where it runs
+
+The `/plugin install` above turns the plugin on for every project on this machine. To
+keep it to some projects, use one of these instead, in a terminal, from the project's
+folder:
+
+- **One project, just for you:**
+  `claude plugin install totemic@totemic --scope local`. Claude Code records this in
+  the project's own settings for you (`.claude/settings.local.json`), which are not
+  shared.
+- **One project, for everyone who clones it:**
+  `claude plugin install totemic@totemic --scope project`, recorded in the project's
+  `.claude/settings.json`. Only the on switch is shared: each person sets their own
+  values.
+- **Everywhere but one project:** install as above, then run
+  `claude plugin disable totemic@totemic --scope local` in that project.
+
+Your values belong to you, not to a project: set once, they apply wherever the plugin is
+on. Where it is on, the hooks post that project's sessions to Totemic. The scanner sends
+that project's skills and also your personal skills, skills synced from claude.ai, and the
+skills of every plugin you have installed in any project. To leave some out, see
+"Choosing what is scanned".
+
 **Turn on auto-update for the `totemic` marketplace** (`/plugin`, Marketplaces), so a
 new version of the hooks reaches you, and **restart Claude Code after an update**: a
 running session keeps the hooks it started with. The integrations page shows when the
@@ -75,9 +98,9 @@ hooks a session posts with are out of date.
 
 **If you installed the settings-file hook** (the `hooks` snippet from Totemic's
 integrations page in `~/.claude/settings.json`, running `~/.totemic/totemic_hook.sh`),
-**remove it** once the plugin is installed. Until
-you do, each turn is posted twice, and Totemic keeps only one of them. The plugin's hooks ignore the `TOTEMIC_*` variables that snippet's setup
-left in your environment, and never read a `.totemic/.env`.
+**remove it** once the plugin is installed. Until you do, each turn is posted twice, and
+Totemic keeps only one of them. The plugin's hooks ignore the `TOTEMIC_*` variables that
+snippet's setup left in your environment, and never read a `.totemic/.env`.
 
 ## Choosing what is scanned
 
