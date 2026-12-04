@@ -1,0 +1,41 @@
+# Files an operating system, an editor or an agent leaves in a checkout. A leading /
+# matches at the repo root only, so a published file deeper down is never hidden.
+
+# macOS
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+.Spotlight-V100
+.Trashes
+.fseventsd
+
+# Windows
+Thumbs.db
+desktop.ini
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.#*
+\#*#
+
+# Coding agents run in this folder
+/.claude/
+/.cursor/
+/.codex/
+
+# Local settings and secrets
+/.env
+/.env.*
+/.envrc
+/.envrc.local
+/.totemic/
+
+# Logs and scratch
+*.log
+*.tmp
+/tmp/

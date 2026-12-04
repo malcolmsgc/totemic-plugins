@@ -1,0 +1,42 @@
+{
+  "name": "totemic",
+  "version": "0.4.0",
+  "description": "Totemic for Claude Code. Posts your prompts and the agent's replies to Totemic, so your sessions become memory you can search. Gives the agent Totemic's tools to search that memory, work in shared channels, and find, register and manage your skills. Keeps Totemic's list of your installed skills current, and can suggest a skill before you ask.",
+  "author": { "name": "Totemic" },
+  "userConfig": {
+    "totemic_url": {
+      "type": "string",
+      "title": "Totemic URL",
+      "description": "Your Totemic server's base URL, without a trailing slash, e.g. https://totemic.example.com. The plugin sends Totemic the skills it finds on this machine and in your projects.",
+      "required": true
+    },
+    "totemic_token": {
+      "type": "string",
+      "title": "Totemic token",
+      "description": "A Totemic personal access token with the mcp scope",
+      "required": true,
+      "sensitive": true
+    },
+    "totemic_key_id": {
+      "type": "string",
+      "title": "Totemic hook key id",
+      "description": "The id (tp_...) of the HMAC key pair minted on Totemic's integrations page. The plugin's hooks sign their requests with it.",
+      "required": true,
+      "sensitive": true
+    },
+    "totemic_key_secret": {
+      "type": "string",
+      "title": "Totemic hook key secret",
+      "description": "The secret of the HMAC key pair minted on Totemic's integrations page, shown once when the key is minted.",
+      "required": true,
+      "sensitive": true
+    },
+    "totemic_skills_token": {
+      "type": "string",
+      "title": "Totemic skills token (optional)",
+      "description": "Only to limit what the scanner can do: a token with the skills scope. Leave empty to use the hook key.",
+      "required": false,
+      "sensitive": true
+    }
+  }
+}
