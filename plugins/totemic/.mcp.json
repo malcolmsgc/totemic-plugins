@@ -6,6 +6,13 @@
       "headers": {
         "Authorization": "Bearer ${user_config.totemic_token}"
       }
+    },
+    "totemic-skills": {
+      "type": "http",
+      "url": "${user_config.totemic_url}/api/v1/mcp/skills",
+      "headers": {
+        "Authorization": "Bearer ${user_config.totemic_token}"
+      }
     }
   }
 }

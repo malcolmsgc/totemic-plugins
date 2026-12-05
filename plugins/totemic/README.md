@@ -13,6 +13,9 @@ It contains:
   how to read its answer.
 - `.mcp.json`: the `totemic` MCP server, at `<totemic_url>/api/v1/mcp`, authenticated
   with your token.
+- `.mcp.json` also declares `totemic-skills`, a second server that lets Claude Code load
+  your Totemic skills natively over MCP. It needs Claude Code 2.1.331 or later: older
+  versions show it as failed in `/mcp`, and `find_skills` and `get_skill` keep working.
 - `hooks/`: the hooks below, wired in `hooks/hooks.json`.
 - `scanner/`: the skills scanner, which finds your Claude Code skills and sends each to
   Totemic. `hooks/totemic_scan.sh` runs it.
