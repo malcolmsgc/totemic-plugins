@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Totemic Claude Code skills scanner.
+# Totemic skills scanner.
 #
-# Finds your Claude Code skills and posts each SKILL.md to Totemic, one request per skill.
+# Finds the skills your coding harnesses have installed (Claude Code, Codex, Grok Build,
+# Copilot, Junie and the shared .agents folder) and posts each SKILL.md to Totemic, one
+# request per skill.
 #
 #   curl -fsSL <host>/api/v1/skills/scanner | \
 #     TOTEMIC_HOST=<host> TOTEMIC_SKILLS_TOKEN=<tp_...> bash -s -- [--dry-run] [PROJECT_DIR ...]
@@ -19,21 +21,52 @@
 #
 # What it finds:
 #
-#   origin         where                                                       location sent
-#   personal       ~/.claude/skills/**/SKILL.md (outside synced/)              file:// path
-#   synced_skill   ~/.claude/skills/synced/<id>/<skill>/SKILL.md               file:// path
-#                  (skills synced from claude.ai land here, in a second place
-#                  next to your own personal skills)
-#   project        <PROJECT_DIR>/.claude/skills/*/SKILL.md                     file:// path
-#   plugin         each entry of ~/.claude/plugins/installed_plugins.json      none
-#                  (version 2): <installPath>/skills/*/SKILL.md
-#                  An entry whose installPath is gone is skipped,
-#                  and so is a local or project entry whose projectPath is gone (the
-#                  registry keeps installs of deleted projects, such as removed worktrees).
-#                  A path that is only unreachable (an unmounted volume) is skipped too,
-#                  and a completed scan retires it until a scan that can see it again.
-#   synced_plugin  ~/.claude/plugins/synced/<bucket>/<plugin>/skills/*/SKILL.md  claude-plugin://synced/<plugin>/<skill>
-#                  (plugins synced from claude.ai: no marketplace record)
+#   harness      origin         where                                                  location sent
+#   claude_code  personal       ~/.claude/skills/**/SKILL.md (outside synced/)         file:// path
+#   claude_code  synced_skill   ~/.claude/skills/synced/<id>/<skill>/SKILL.md          file:// path
+#                (skills synced from claude.ai land here, in a second place
+#                next to your own personal skills)
+#   claude_code  project        <PROJECT_DIR>/.claude/skills/*/SKILL.md                file:// path
+#   claude_code  plugin         each entry of ~/.claude/plugins/installed_plugins.json none
+#                (version 2): <installPath>/skills/*/SKILL.md
+#                An entry whose installPath is gone is skipped,
+#                and so is a local or project entry whose projectPath is gone (the
+#                registry keeps installs of deleted projects, such as removed worktrees).
+#                A path that is only unreachable (an unmounted volume) is skipped too,
+#                and a completed scan retires it until a scan that can see it again.
+#   claude_code  synced_plugin  ~/.claude/plugins/synced/<bucket>/<plugin>/skills/*/SKILL.md
+#                                                                                      plugin://claude_code/synced/<plugin>/<skill>
+#                (plugins synced from claude.ai: no marketplace record)
+#   agents       personal       ~/.agents/skills/*/SKILL.md                            file:// path
+#   agents       project        <PROJECT_DIR>/.agents/skills/*/SKILL.md                file:// path
+#   codex        personal       ~/.codex/skills/*/SKILL.md                             file:// path
+#   codex        plugin         each [plugins."<name>@<marketplace>"] table of         none
+#                ~/.codex/config.toml: the newest version folder's
+#                ~/.codex/plugins/cache/<marketplace>/<name>/<version>/skills/*/SKILL.md
+#                (newest by version number, or by modification time when a folder
+#                name is not numeric). An entry with no cache folder is skipped.
+#   cursor       personal       ~/.cursor/skills/*/SKILL.md (never ~/.cursor/skills-cursor,   file:// path
+#                               Grok Build's own built-in skills)
+#   cursor       project        <PROJECT_DIR>/.cursor/skills/*/SKILL.md                file:// path
+#   cursor       plugin         ~/.cursor/plugins/cache/<marketplace>/<plugin>/<sha>/  none
+#                skills/*/SKILL.md: the newest (by modification time) <sha> folder that
+#                holds .cache-complete; and ~/.cursor/plugins/local/<plugin>/skills/*/SKILL.md
+#                (marketplace "local"). The cache counts as installed: an uninstall leaves
+#                it behind and no local record tracks one, so an uninstalled plugin can
+#                still be sent (accepted, a soft failure). No `enabled` is sent.
+#   copilot      personal       ~/.copilot/skills/*/SKILL.md                           file:// path
+#   copilot      project        <PROJECT_DIR>/.github/skills/*/SKILL.md                file:// path
+#   copilot      plugin         ~/.copilot/installed-plugins/<marketplace>/<plugin>/   none
+#                skills/*/SKILL.md (<marketplace> is _direct for a direct install), or under
+#                ~/.copilot/state/installed-plugins when the first folder is absent (the docs
+#                disagree). No `enabled` is sent.
+#   junie        personal       ~/.junie/skills/*/SKILL.md                             file:// path
+#   junie        project        <PROJECT_DIR>/.junie/skills/*/SKILL.md                 file:// path
+#                (Junie's extensions are not read yet)
+#
+# The harness, sent as provenance "harness", says where the skill was found: whose folder or
+# plugin record it came from. Which harnesses read it is Totemic's call, not the scanner's.
+# Claude Code's sources are read first.
 #
 # A plugin skill's `enabled` comes from enabledPlugins["<plugin>@<marketplace>"] in
 # ~/.claude/settings.json, <project_path>/.claude/settings.json and
@@ -81,7 +114,7 @@ DIRS_IN=()
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,18p' "$0" 2>/dev/null; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" 2>/dev/null; exit 0 ;;
     -*) usage_fail "unknown option $a" ;;
     *) DIRS_IN+=("$a") ;;
   esac
@@ -225,17 +258,32 @@ file_uri() {
 
 seg() { jq -rn --arg s "$1" '$s | @uri'; }
 
-# emit <origin> <file> <location|""> <extra-provenance-json|"">
+# emit <harness> <origin> <file> <location|""> <extra-provenance-json|"">
 emit() {
-  if excluded "$2"; then EXCLUDED=$((EXCLUDED + 1)); return 0; fi
-  local extra="${4:-}"
+  if excluded "$3"; then EXCLUDED=$((EXCLUDED + 1)); return 0; fi
+  local extra="${5:-}"
   [ -n "$extra" ] || extra='{}'
-  jq -nc --arg origin "$1" --arg file "$2" --arg loc "$3" --arg machine "$MACHINE" \
-    --arg scan "$SCAN_ID" --argjson extra "$extra" '
+  jq -nc --arg harness "$1" --arg origin "$2" --arg file "$3" --arg loc "$4" \
+    --arg machine "$MACHINE" --arg scan "$SCAN_ID" --argjson extra "$extra" '
     {origin: $origin, file: $file,
      location: (if $loc == "" then null else $loc end),
-     prov: ({origin: $origin, machine: $machine, scan_id: $scan, file: $file} + $extra)}' \
-    >> "$RECORDS" || src_err "cannot record $2"
+     prov: ({harness: $harness, origin: $origin, machine: $machine, scan_id: $scan, file: $file}
+            + $extra)}' \
+    >> "$RECORDS" || src_err "cannot record $3"
+}
+
+# scan_folder <harness> <origin> <dir> [project]: every <dir>/<skill>/SKILL.md, sent with a
+# file:// location. With a project, its path goes into the provenance as project_path.
+scan_folder() {
+  local harness="$1" origin="$2" dir="$3" project="${4:-}" extra="" f
+  local list="$T/folder-$harness-$origin"
+  [ -z "$project" ] || extra=$(jq -nc --arg p "$project" '{project_path: $p}')
+  find_skills "$dir" 2 2 > "$list" || { src_err "cannot read $dir"; return 0; }
+  while IFS= read -r f <&5; do
+    [ -n "$f" ] || continue
+    file_uri "$f" || continue
+    emit "$harness" "$origin" "$f" "$URI" "$extra"
+  done 5< "$list"
 }
 
 # personal + synced_skill
@@ -248,20 +296,23 @@ if [ -d "$CLAUDE/skills" ]; then
       *) origin=personal ;;
     esac
     file_uri "$f" || continue
-    emit "$origin" "$f" "$URI" ""
+    emit claude_code "$origin" "$f" "$URI" ""
   done 3< "$T/personal"
 fi
+
+# Project dirs are canonical (pwd -P), so compare them against the canonical HOME.
+HOME_P=$( (cd "$HOME" && pwd -P) 2>/dev/null) || HOME_P="$HOME"
 
 # project (an excluded project dir is not read at all)
 for d in "${PROJECTS[@]}"; do
   excluded "$d" && continue
-  find_skills "$d/.claude/skills" 2 2 > "$T/project" || src_err "cannot read $d/.claude/skills"
   # A project dir that is HOME would list the personal skills again.
-  [ "$d/.claude/skills" = "$CLAUDE/skills" ] && continue
+  [ "$d/.claude/skills" = "$HOME_P/.claude/skills" ] && continue
+  find_skills "$d/.claude/skills" 2 2 > "$T/project" || src_err "cannot read $d/.claude/skills"
   while IFS= read -r f <&3; do
     [ -n "$f" ] || continue
     file_uri "$f" || continue
-    emit project "$f" "$URI" "$(jq -nc --arg p "$d" '{project_path: $p}')"
+    emit claude_code project "$f" "$URI" "$(jq -nc --arg p "$d" '{project_path: $p}')"
   done 3< "$T/project"
 done
 
@@ -315,7 +366,7 @@ if [ -f "$REG" ]; then
           + (if ($e.projectPath // "") != "" then {project_path: $e.projectPath} else {} end)
           + (if $en == "true" then {enabled: true} elif $en == "false" then {enabled: false} else {} end)') \
           || { src_err "cannot build provenance for $f"; continue; }
-        emit plugin "$f" "" "$extra"
+        emit claude_code plugin "$f" "" "$extra"
       done 4< "$T/plugin-skills"
     done 3< "$T/plugin-entries"
   else
@@ -332,8 +383,236 @@ if [ -d "$SYNCED" ]; then
     skilldir=$(dirname "$f")
     plugin=$(basename "$(dirname "$(dirname "$skilldir")")")
     [ "$(basename "$(dirname "$skilldir")")" = skills ] || continue
-    emit synced_plugin "$f" "claude-plugin://synced/$(seg "$plugin")/$(seg "$(basename "$skilldir")")" ""
+    emit claude_code synced_plugin "$f" "plugin://claude_code/synced/$(seg "$plugin")/$(seg "$(basename "$skilldir")")" ""
   done 3< "$T/synced-plugin"
+fi
+
+# ~/.agents/skills (personal), and each project's .agents/skills
+scan_folder agents personal "$HOME/.agents/skills"
+for d in "${PROJECTS[@]}"; do
+  excluded "$d" && continue
+  # A project dir that is HOME would list the personal skills again.
+  [ "$d/.agents/skills" = "$HOME_P/.agents/skills" ] && continue
+  scan_folder agents project "$d/.agents/skills" "$d"
+done
+
+# ok_plugin_name <name>: false, with a note, for a plugin or marketplace name (from a folder
+# or a config entry) that has a "/" or starts with ".", which would point outside the plugin
+# folders. Codex, Grok Build and Copilot plugins all go through it.
+ok_plugin_name() {
+  case "$1" in
+    */*|.*) echo "totemic skills scanner: skipping $1: not a plugin or marketplace name" >&2
+            return 1 ;;
+  esac
+  return 0
+}
+
+# ~/.codex/skills (personal)
+scan_folder codex personal "$HOME/.codex/skills"
+
+# Codex plugins: each [plugins."<name>@<marketplace>"] table of ~/.codex/config.toml, whose
+# files sit in plugins/cache/<marketplace>/<name>/<version>/skills/<skill>/SKILL.md. Other
+# tables are ignored.
+CODEX_CFG="$HOME/.codex/config.toml"
+if [ -e "$CODEX_CFG" ]; then
+  if [ ! -r "$CODEX_CFG" ] ||
+     ! awk '
+       { sub(/\r$/, "") }
+       /^[ \t]*\[/ { id = ""
+         if (match($0, /^[ \t]*\[plugins\."[^"]+"\]/)) {
+           id = substr($0, RSTART, RLENGTH); sub(/^[ \t]*\[plugins\."/, "", id); sub(/"\]$/, "", id)
+           print id "\t" }
+         next }
+       id != "" && /^[ \t]*enabled[ \t]*=[ \t]*(true|false)([ \t]|#|$)/ {
+         v = $0; sub(/^[ \t]*enabled[ \t]*=[ \t]*/, "", v); sub(/[^a-z].*$/, "", v)
+         print id "\t" v }
+     ' "$CODEX_CFG" > "$T/codex-lines"; then
+    src_err "cannot read $CODEX_CFG"
+  else
+    # one line per plugin id, with its enabled value (or empty)
+    awk -F'\t' '
+      $2 == "" { if (!($1 in seen)) { seen[$1] = 1; order[++n] = $1 } next }
+      { val[$1] = $2 }
+      END { for (i = 1; i <= n; i++) print order[i] "\t" val[order[i]] }
+    ' "$T/codex-lines" > "$T/codex-plugins"
+    while IFS=$'\t' read -r id en <&3; do
+      [ -n "$id" ] || continue
+      # Split at the first @.
+      name="${id%%@*}"; mkt="${id#*@}"
+      if [ "$name" = "$id" ] || [ -z "$name" ] || [ -z "$mkt" ]; then
+        echo "totemic skills scanner: skipping Codex plugin $id: not <name>@<marketplace>" >&2
+        continue
+      fi
+      ok_plugin_name "$name" && ok_plugin_name "$mkt" || continue
+      pdir="$HOME/.codex/plugins/cache/$mkt/$name"
+      : > "$T/codex-versions"
+      if [ -d "$pdir" ]; then
+        for vd in "$pdir"/*/; do
+          [ -d "${vd}skills" ] && basename "$vd" >> "$T/codex-versions"
+        done
+      fi
+      if [ ! -s "$T/codex-versions" ]; then
+        echo "totemic skills scanner: skipping Codex plugin $id: no cache folder with skills ($pdir)" >&2
+        continue
+      fi
+      if ! grep -qvE '^[0-9]+(\.[0-9]+)*$' "$T/codex-versions"; then
+        ver=$(jq -Rrs 'split("\n") | map(select(. != "")) | sort_by(split(".") | map(tonumber)) | last' \
+          "$T/codex-versions") || { src_err "cannot pick a version of $id"; continue; }
+      else
+        vpaths=()
+        while IFS= read -r v; do vpaths+=("$pdir/$v"); done < "$T/codex-versions"
+        ls -td "${vpaths[@]}" > "$T/codex-by-mtime" || { src_err "cannot pick a version of $id"; continue; }
+        ver=$(sed -n 1p "$T/codex-by-mtime")
+        ver="${ver##*/}"
+      fi
+      find_skills "$pdir/$ver/skills" 2 2 > "$T/codex-skills" || { src_err "cannot read $pdir/$ver/skills"; continue; }
+      while IFS= read -r f <&4; do
+        [ -n "$f" ] || continue
+        extra=$(jq -nc --arg id "$id" --arg mkt "$mkt" --arg ver "$ver" \
+          --arg dir "$(basename "$(dirname "$f")")" --arg en "$en" '
+          {plugin: {id: $id, marketplace: $mkt, version: $ver},
+           install_scope: "user", skill_dir: $dir}
+          + (if $en == "true" then {enabled: true} elif $en == "false" then {enabled: false} else {} end)') \
+          || { src_err "cannot build provenance for $f"; continue; }
+        emit codex plugin "$f" "" "$extra"
+      done 4< "$T/codex-skills"
+    done 3< "$T/codex-plugins"
+  fi
+fi
+
+# Grok Build (Cursor): ~/.cursor/skills (personal) and each project's .cursor/skills.
+# ~/.cursor/skills-cursor holds Grok Build's own built-in skills and is never read.
+CURSOR="$HOME/.cursor"
+scan_folder cursor personal "$CURSOR/skills"
+for d in "${PROJECTS[@]}"; do
+  excluded "$d" && continue
+  # A project dir that is HOME would list the personal skills again.
+  [ "$d/.cursor/skills" = "$HOME_P/.cursor/skills" ] && continue
+  scan_folder cursor project "$d/.cursor/skills" "$d"
+done
+
+# cursor_plugin <marketplace> <plugin> <root> <sha|"">: every <root>/skills/<skill>/SKILL.md of
+# one Grok Build plugin, as a user-scope plugin skill with no `enabled`. The version is the
+# `.version` of <root>/.cursor-plugin/plugin.json; a missing or malformed file leaves it out.
+cursor_plugin() {
+  local mkt="$1" name="$2" root="$3" sha="$4" ver="" f extra
+  if [ -f "$root/.cursor-plugin/plugin.json" ]; then
+    ver=$(jq -r '(.version | if type == "string" then . else empty end) // empty' \
+      "$root/.cursor-plugin/plugin.json" 2>/dev/null) || ver=""
+  fi
+  find_skills "$root/skills" 2 2 > "$T/cursor-skills" || { src_err "cannot read $root/skills"; return 0; }
+  while IFS= read -r f <&4; do
+    [ -n "$f" ] || continue
+    extra=$(jq -nc --arg id "$name@$mkt" --arg mkt "$mkt" --arg ver "$ver" --arg sha "$sha" \
+      --arg dir "$(basename "$(dirname "$f")")" '
+      {plugin: ({id: $id, marketplace: $mkt}
+                + (if $ver != "" then {version: $ver} else {} end)
+                + (if $sha != "" then {git_commit_sha: $sha} else {} end)),
+       install_scope: "user", skill_dir: $dir}') \
+      || { src_err "cannot build provenance for $f"; continue; }
+    emit cursor plugin "$f" "" "$extra"
+  done 4< "$T/cursor-skills"
+}
+
+# Grok Build plugins. The cache is read as the installed set: an uninstall leaves the cache
+# folder behind and no local record tracks it, so an uninstalled plugin can still be sent. This
+# soft failure is accepted. Cache: plugins/cache/<marketplace>/<plugin>/<sha>/,
+# where only a sha folder holding `.cache-complete` counts, and the newest by modification time
+# is read. Local: plugins/local/<plugin>/skills/<skill>/SKILL.md, marketplace "local".
+# A folder name that is not a plugin or marketplace name (ok_plugin_name) is skipped.
+
+if [ -d "$CURSOR/plugins/cache" ]; then
+  for mdir in "$CURSOR/plugins/cache"/* "$CURSOR/plugins/cache"/.[!.]*; do
+    [ -d "$mdir" ] || continue
+    mkt="${mdir##*/}"
+    ok_plugin_name "$mkt" || continue
+    for pdir in "$mdir"/* "$mdir"/.[!.]*; do
+      [ -d "$pdir" ] || continue
+      name="${pdir##*/}"
+      ok_plugin_name "$name" || continue
+      shas=()
+      for sd in "$pdir"/*/; do
+        [ -f "${sd}.cache-complete" ] && shas+=("${sd%/}")
+      done
+      if [ ${#shas[@]} -eq 0 ]; then
+        echo "totemic skills scanner: skipping Grok Build plugin $name@$mkt: no complete cache folder ($pdir)" >&2
+        continue
+      fi
+      ls -td "${shas[@]}" > "$T/cursor-by-mtime" || { src_err "cannot pick a cache folder of $name@$mkt"; continue; }
+      newest=$(sed -n 1p "$T/cursor-by-mtime")
+      cursor_plugin "$mkt" "$name" "$newest" "${newest##*/}"
+    done
+  done
+fi
+
+if [ -d "$CURSOR/plugins/local" ]; then
+  for pdir in "$CURSOR/plugins/local"/* "$CURSOR/plugins/local"/.[!.]*; do
+    [ -d "$pdir" ] || continue
+    name="${pdir##*/}"
+    ok_plugin_name "$name" || continue
+    cursor_plugin local "$name" "$pdir" ""
+  done
+fi
+
+# Copilot: ~/.copilot/skills (personal) and each project's .github/skills.
+scan_folder copilot personal "$HOME/.copilot/skills"
+for d in "${PROJECTS[@]}"; do
+  excluded "$d" && continue
+  # A project dir that is HOME would list the personal skills again.
+  [ "$d/.github/skills" = "$HOME_P/.github/skills" ] && continue
+  scan_folder copilot project "$d/.github/skills" "$d"
+done
+
+# Junie: ~/.junie/skills and each project's .junie/skills. Its extensions are not read.
+scan_folder junie personal "$HOME/.junie/skills"
+for d in "${PROJECTS[@]}"; do
+  excluded "$d" && continue
+  # A project dir that is HOME would list the personal skills again.
+  [ "$d/.junie/skills" = "$HOME_P/.junie/skills" ] && continue
+  scan_folder junie project "$d/.junie/skills" "$d"
+done
+
+# copilot_plugin <marketplace> <plugin> <root>: every <root>/skills/<skill>/SKILL.md of one
+# Copilot plugin, as a user-scope plugin skill with no `enabled` and no commit sha. The version
+# is the string `.version` of the first of plugin.json, .claude-plugin/plugin.json and
+# .github/plugin/plugin.json that has one; a missing or malformed file is passed over.
+copilot_plugin() {
+  local mkt="$1" name="$2" root="$3" ver="" m f extra
+  for m in plugin.json .claude-plugin/plugin.json .github/plugin/plugin.json; do
+    [ -f "$root/$m" ] || continue
+    ver=$(jq -r '(.version | if type == "string" then . else empty end) // empty' \
+      "$root/$m" 2>/dev/null) || ver=""
+    [ -z "$ver" ] || break
+  done
+  find_skills "$root/skills" 2 2 > "$T/copilot-skills" || { src_err "cannot read $root/skills"; return 0; }
+  while IFS= read -r f <&4; do
+    [ -n "$f" ] || continue
+    extra=$(jq -nc --arg id "$name@$mkt" --arg mkt "$mkt" --arg ver "$ver" \
+      --arg dir "$(basename "$(dirname "$f")")" '
+      {plugin: ({id: $id, marketplace: $mkt}
+                + (if $ver != "" then {version: $ver} else {} end)),
+       install_scope: "user", skill_dir: $dir}') \
+      || { src_err "cannot build provenance for $f"; continue; }
+    emit copilot plugin "$f" "" "$extra"
+  done 4< "$T/copilot-skills"
+}
+
+# Copilot plugins: <root>/<marketplace>/<plugin>/, where root is ~/.copilot/installed-plugins,
+# else ~/.copilot/state/installed-plugins. _direct is the marketplace of a direct install.
+COPILOT_PLUGINS="$HOME/.copilot/installed-plugins"
+[ -d "$COPILOT_PLUGINS" ] || COPILOT_PLUGINS="$HOME/.copilot/state/installed-plugins"
+if [ -d "$COPILOT_PLUGINS" ]; then
+  for mdir in "$COPILOT_PLUGINS"/* "$COPILOT_PLUGINS"/.[!.]*; do
+    [ -d "$mdir" ] || continue
+    mkt="${mdir##*/}"
+    ok_plugin_name "$mkt" || continue
+    for pdir in "$mdir"/* "$mdir"/.[!.]*; do
+      [ -d "$pdir" ] || continue
+      name="${pdir##*/}"
+      ok_plugin_name "$name" || continue
+      copilot_plugin "$mkt" "$name" "$pdir"
+    done
+  done
 fi
 
 TOTAL=$(grep -c . "$RECORDS" || true)
@@ -342,7 +621,7 @@ TOTAL=$(grep -c . "$RECORDS" || true)
 # --- dry run ----------------------------------------------------------------------
 
 if [ "$DRY" = 1 ]; then
-  jq -r '"dry-run \(.origin) \(.file) \(.location // "-")"' "$RECORDS"
+  jq -r '"dry-run \(.prov.harness) \(.origin) \(.file) \(.location // "-")"' "$RECORDS"
   echo "$TOTAL skills found (dry run, nothing sent)"
   [ "$SRC_ERR" = 0 ] || exit 1
   exit 0

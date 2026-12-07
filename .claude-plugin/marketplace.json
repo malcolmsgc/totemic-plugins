@@ -9,7 +9,7 @@
       "name": "totemic",
       "source": "./plugins/totemic",
       "description": "Your Claude Code sessions as searchable Totemic memory, plus Totemic's tools for memory, shared channels and your skills.",
-      "version": "0.5.0"
+      "version": "0.5.1"
     }
   ]
 }
