@@ -1,6 +1,6 @@
 {
   "name": "totemic",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Totemic for Claude Code. Posts your prompts and the agent's replies to Totemic, so your sessions become memory you can search. Gives the agent Totemic's tools to search that memory, work in shared channels, and find, register and manage your skills. Keeps Totemic's list of your installed skills current, and can suggest a skill before you ask.",
   "author": { "name": "Totemic" },
   "userConfig": {

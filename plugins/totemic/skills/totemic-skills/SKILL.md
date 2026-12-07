@@ -31,8 +31,8 @@ it is not loaded) with:
 
 - `primary` is the one skill that fits best, or null when none is worth using. Silence
   is a real answer: carry on without a skill.
-- If `primary.installed.installed` is true, invoke the skill by its
-  `installed.native_name` as you would any installed skill. Do not fetch its body.
+- If `primary.installed.installed` is true, invoke the skill by `installed.native_name`.
+  Without `machine` it may be on another machine: if it is not here, fetch it (`get_skill`).
 - If it is not installed, tell the user, and give `installed.install_command` when
   there is one. Ask for the body (`include_body: true`) only if the user wants you to
   follow it without installing.
