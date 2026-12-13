@@ -15,8 +15,7 @@
 #      in place is caught by the daily scan only.
 #   4. The scan runs in its own session (setsid; perl's POSIX::setsid where there is no
 #      setsid, as on macOS; else nohup), from the session's working directory, with no
-#      input or output attached. It signs with the hook key, unless the optional skills
-#      token is set; a TOTEMIC_SKILLS_TOKEN exported in the shell is never used.
+#      input or output attached. It signs with the plugin's key, like the other hooks.
 #
 # State, directly in the plugin's data directory: scan-ok (when the last completed scan
 # started), scan-version and scan-plugins-mtime (what it saw), scan-failed (when the last
@@ -77,7 +76,6 @@ fi
 
 # ---- 4. scan, detached ----
 cwd="$(printf '%s' "$in" | jq -r '.cwd // empty | strings')"
-token="${CLAUDE_PLUGIN_OPTION_TOTEMIC_SKILLS_TOKEN:-}"
 
 # Run by the detached shell, with its values as arguments: data dir, scanner, plugin
 # version, installed_plugins.json mtime, start time. Never interpolated.
@@ -98,13 +96,7 @@ esac
 (
   { [ -n "$cwd" ] && cd "$cwd"; } || cd / || exit 0
   export TOTEMIC_HOST="$TOTEMIC_BASE_URL"
-  if [ -n "$token" ]; then
-    export TOTEMIC_SKILLS_TOKEN="$token"
-    unset TOTEMIC_KEY_ID TOTEMIC_KEY_SECRET
-  else
-    unset TOTEMIC_SKILLS_TOKEN
-    export TOTEMIC_KEY_ID TOTEMIC_KEY_SECRET
-  fi
+  export TOTEMIC_KEY_ID TOTEMIC_KEY_SECRET
   set -- "$data" "$scanner" "$version" "$plugins_mtime" "$now"
   if command -v setsid > /dev/null 2>&1; then
     exec setsid "$BASH" -c "$worker" totemic-scan "$@"

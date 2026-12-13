@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Totemic hook — pushes harness conversation content to Totemic.
-# Shared across Claude Code / Codex / Cursor. Under Cursor's import of Claude Code hooks
-# it stays silent (see the Cursor guard below).
+# Shared across Claude Code / Codex / Grok Build (formerly Cursor). Under Grok Build's
+# import of Claude Code hooks it stays silent (see the Cursor guard below).
 # The Totemic Claude Code plugin ships this same file as hooks/totemic_hook.sh and runs
 # it with --plugin (see "Plugin mode" below). The settings-file install runs it alone.
 #
@@ -20,7 +20,7 @@
 # patch = fix, no visible behaviour change · minor = new behaviour or request field
 # · major = the server must handle old and new differently.
 # The server parses this line: keep its exact one-line shape.
-TOTEMIC_HOOK_VERSION="1.4.3"
+TOTEMIC_HOOK_VERSION="1.8.0"
 
 # --version: answer BEFORE .env sourcing, the credential guards, the tool check and
 # the stdin read, so it works on a machine with none of those (and never blocks).
@@ -44,8 +44,31 @@ _totemic_input="$(cat)"
 # jq runs only for a payload that holds a "timestamp" key somewhere. Fails closed.
 # Used by --plugin mode only. A copy lives in the plugin's totemic_lib.sh, which the
 # plugin's other hooks source; keep the two identical.
+# With a second argument `codex` (the Codex hooks plugin runs --harness codex):
+# Codex sets nothing that names it, so the command names the harness. It prints "codex"
+# when PLUGIN_DATA is set and jq reads a top-level session_id in the usual charset, unless
+# this is a Claude Code hook (CLAUDECODE=1 and CLAUDE_CODE_SESSION_ID equal to that id):
+# Codex started from a Claude Code shell inherits both, with another session id.
+# With `grok-build` (the hooks the Grok Build installer writes to ~/.cursor/hooks.json):
+# it prints "grok-build" when jq reads a top-level string cursor_version and a top-level
+# conversation_id in the usual charset. Grok Build's Terminal UI sends neither.
 totemic_harness() {
-  local payload="$1" re='"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]+)"'
+  local payload="$1" re='"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]+)"' sid
+  if [ "${2:-}" = "codex" ]; then
+    [ -n "${PLUGIN_DATA:-}" ] && command -v jq > /dev/null 2>&1 || return 0
+    sid="$(printf '%s' "$payload" | jq -r 'if type == "object" then .session_id // empty | strings else empty end' 2> /dev/null)"
+    [[ $sid =~ ^[A-Za-z0-9_-]+$ ]] || return 0
+    if [ "${CLAUDECODE:-}" = "1" ] && [ "${CLAUDE_CODE_SESSION_ID:-}" = "$sid" ]; then return 0; fi
+    printf '%s\n' "codex"
+    return 0
+  fi
+  if [ "${2:-}" = "grok-build" ]; then
+    command -v jq > /dev/null 2>&1 || return 0
+    printf '%s' "$payload" | jq -e 'type == "object" and (.cursor_version | type) == "string"
+      and ((.conversation_id | strings | test("^[A-Za-z0-9_-]+$")) // false)' > /dev/null 2>&1 || return 0
+    printf '%s\n' "grok-build"
+    return 0
+  fi
   [ -z "${CURSOR_VERSION:-}" ] || return 0
   if [ -n "${DEVIN_PROJECT_DIR:-}" ] && [ -z "${CLAUDE_PROJECT_DIR:-}" ]; then return 0; fi
   [ "${CLAUDECODE:-}" = "1" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || return 0
@@ -61,14 +84,59 @@ totemic_harness() {
   printf '%s\n' "claude-code"
 }
 
+# totemic_token_pair TOKEN sets TOTEMIC_KEY_ID and TOTEMIC_KEY_SECRET from a plugin token,
+# "tp_<id>.<secret>". Returns 1, leaving both empty, for anything else. Keep every copy of
+# this function identical.
+totemic_token_pair() {
+  TOTEMIC_KEY_ID=""
+  TOTEMIC_KEY_SECRET=""
+  case "$1" in
+    *[[:space:]]*) return 1 ;;
+    tp_?*.?*) TOTEMIC_KEY_ID="${1%%.*}"; TOTEMIC_KEY_SECRET="${1#*.}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# ---- Plugin mode: a refused token ----
+# --plugin only. These hooks run async, so what they print never reaches the user: a
+# refused token is put on record for totemic_notice.sh to report. The record's first line
+# is the refused key's id, never a secret ("-" for a value that is not a token).
+totemic_refused() {
+  # Grok Build's hooks read ~/.totemic/.env and have no notice hook to report this.
+  [ -n "$_totemic_plugin" ] && [ -z "$_totemic_grok" ] || return 0
+  local record="${CLAUDE_PLUGIN_DATA}/token-refused" id="${TOTEMIC_KEY_ID:--}" first=""
+  if [ -f "$record" ]; then IFS= read -r first 2> /dev/null < "$record" || true; fi
+  [ "$first" != "$id" ] || return 0
+  mkdir -p "$CLAUDE_PLUGIN_DATA" 2> /dev/null && printf '%s\n' "$id" 2> /dev/null > "$record" || true
+}
+
+# totemic_judge_token RESPONSE reads totemic_request's output: a refusal goes on record,
+# a success clears it, and any other answer says nothing about the token.
+totemic_judge_token() {
+  [ -n "$_totemic_plugin" ] && [ -z "$_totemic_grok" ] || return 0
+  case "$(printf '%s' "$1" | tail -n1)" in
+    2??) rm -f "${CLAUDE_PLUGIN_DATA}/token-refused" 2> /dev/null || true ;;
+    401) totemic_refused ;;
+    403) case "$1" in *KEY_CANNOT_SIGN*) totemic_refused ;; esac ;;
+  esac
+}
+
 # ---- Plugin mode ----
 # --plugin: run by the Totemic Claude Code plugin's hooks.json. Only the harness allowlist
-# above decides whether to run. The URL and HMAC pair come from the plugin's userConfig
-# (CLAUDE_PLUGIN_OPTION_*) and override any TOTEMIC_* an old settings snippet left in the
+# above decides whether to run. The URL and the plugin token come from the plugin's
+# userConfig (CLAUDE_PLUGIN_OPTION_*; with no URL set, the plugin's server-url file, which
+# a published plugin carries) and override any TOTEMIC_* an old settings snippet left in the
 # environment; no .env is sourced (see the config block); the channel cache lives in the
 # plugin's data directory, where the plugin's other hooks read it.
 _totemic_plugin=""
 case " $* " in *" --plugin "*) _totemic_plugin=1 ;; esac
+# Set in the --plugin arm only (see "The installation id").
+_totemic_variant=""
+_totemic_variant_bad=""
+# Grok Build mode posts from a detached copy of this script (see "Grok Build: post
+# detached"), which needs the arguments the loop below consumes.
+_totemic_grok=""
+_totemic_argv=("$@")
 
 # ---- Cursor guard ----
 # Cursor runs Claude Code hooks from .claude/settings*.json (Settings → Agents →
@@ -82,13 +150,67 @@ case " $* " in *" --plugin "*) _totemic_plugin=1 ;; esac
 # does not match. An explicit --cursor-event or --application means one of our own
 # recipes (Cursor's, Codex's), which is never guarded.
 case " $* " in
+  *" --harness codex "*)
+    # ---- Codex mode ----
+    # Run by the Codex hooks plugin, which ships totemic_lib.sh beside this file. The lib
+    # checks the harness and reads the credentials (totemic_env_credentials: only
+    # ~/.totemic/.env; TOTEMIC_* from the environment are ignored). A missing value exits
+    # quietly. Comes before the --plugin arm, which would otherwise claim the call.
+    . "$(dirname "${BASH_SOURCE[0]}")/totemic_lib.sh" 2>/dev/null || exit 0
+    TOTEMIC_APPLICATION="$(totemic_harness "$_totemic_input" codex)"
+    [ -n "$TOTEMIC_APPLICATION" ] && [ -n "${CLAUDE_PLUGIN_DATA:-}" ] || exit 0
+    totemic_setup_for codex || exit 0
+    TOTEMIC_STATE_DIR="${CLAUDE_PLUGIN_DATA}/channels"
+    TOTEMIC_TIMEOUT=2
+    _totemic_plugin=1
+    ;;
+  *" --harness grok-build "*)
+    # ---- Grok Build mode ----
+    # Run from ~/.cursor/hooks.json, as the Grok Build installer writes it, with
+    # --cursor-event naming the event; totemic_lib.sh sits beside this file. Credentials as
+    # in Codex mode. The channel cache lives in ~/.totemic/grok-build/data, where the
+    # other Grok Build hooks read it.
+    [ -n "${HOME:-}" ] || exit 0
+    . "$(dirname "${BASH_SOURCE[0]}")/totemic_lib.sh" 2>/dev/null || exit 0
+    [ -n "$(totemic_harness "$_totemic_input" grok-build)" ] || exit 0
+    totemic_setup_for grok-build || exit 0
+    TOTEMIC_APPLICATION="cursor"
+    TOTEMIC_STATE_DIR="${HOME}/.totemic/grok-build/data/channels"
+    TOTEMIC_TIMEOUT=2
+    _totemic_plugin=1
+    _totemic_grok=1
+    ;;
+  *" --harness "*) exit 0 ;;
   *" --plugin "*)
     TOTEMIC_APPLICATION="$(totemic_harness "$_totemic_input")"
     [ -n "$TOTEMIC_APPLICATION" ] && [ -n "${CLAUDE_PLUGIN_DATA:-}" ] || exit 0
     TOTEMIC_BASE_URL="${CLAUDE_PLUGIN_OPTION_TOTEMIC_URL:-}"
-    TOTEMIC_KEY_ID="${CLAUDE_PLUGIN_OPTION_TOTEMIC_KEY_ID:-}"
-    TOTEMIC_KEY_SECRET="${CLAUDE_PLUGIN_OPTION_TOTEMIC_KEY_SECRET:-}"
+    _totemic_url_file="$(dirname "${BASH_SOURCE[0]}")/../server-url"
+    if [ -z "$TOTEMIC_BASE_URL" ] && [ -f "$_totemic_url_file" ]; then
+      IFS= read -r TOTEMIC_BASE_URL 2> /dev/null < "$_totemic_url_file" || true
+    fi
+    if ! totemic_token_pair "${CLAUDE_PLUGIN_OPTION_TOTEMIC_TOKEN:-}" \
+      && [ -n "${CLAUDE_PLUGIN_OPTION_TOTEMIC_TOKEN:-}" ]; then
+      totemic_refused
+      exit 0
+    fi
     TOTEMIC_STATE_DIR="${CLAUDE_PLUGIN_DATA}/channels"
+    # A plugin installed under another name carries a `variant` file at its root: one
+    # line, one lowercase word. Read as text, never sourced. Anything else in it marks
+    # the variant bad, and the installation block then sends no installation id.
+    if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -e "${CLAUDE_PLUGIN_ROOT}/variant" ]; then
+      _totemic_vf="${CLAUDE_PLUGIN_ROOT}/variant"
+      IFS= read -r _totemic_variant 2> /dev/null < "$_totemic_vf" || true
+      _totemic_vsize="$(wc -c < "$_totemic_vf" 2> /dev/null | tr -d ' ' || true)"
+      # The whole file is the word, with or without one trailing newline.
+      if ! [[ "$_totemic_variant" =~ ^[a-z]+$ ]] \
+        || { [ "$_totemic_vsize" != "${#_totemic_variant}" ] \
+          && [ "$_totemic_vsize" != "$((${#_totemic_variant} + 1))" ]; }; then
+        _totemic_variant=""
+        _totemic_variant_bad=1
+      fi
+      unset _totemic_vf _totemic_vsize
+    fi
     ;;
   *" --cursor-event"*|*" --application"*) ;;
   *)
@@ -310,6 +432,27 @@ fi
 
 [ -n "$content" ] || exit 0   # nothing to push
 
+# ---- Grok Build: post detached ----
+# Grok Build waits for every hook, and holds the prompt until beforeSubmitPrompt returns.
+# So this script runs again with the same arguments and payload in a session of its own
+# (setsid; perl's POSIX::setsid where there is none, as on macOS; else nohup), with no
+# output attached, and posts from there; the hook returns at once. TOTEMIC_DETACHED marks
+# that second run.
+if [ -n "$_totemic_grok" ] && [ -z "${TOTEMIC_DETACHED:-}" ]; then
+  (
+    export TOTEMIC_DETACHED=1
+    set -- "$BASH" "${BASH_SOURCE[0]}" "${_totemic_argv[@]}"
+    if command -v setsid >/dev/null 2>&1; then
+      exec setsid "$@"
+    elif command -v perl >/dev/null 2>&1; then
+      exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"
+    else
+      exec nohup "$@"
+    fi
+  ) <<<"$_totemic_input" >/dev/null 2>&1 &
+  exit 0
+fi
+
 # ---- HMAC signing ----
 # Extract the hex digest from `openssl dgst` output, robust to the prefix
 # variations across openssl/libressl versions (`(stdin)= `,
@@ -383,6 +526,7 @@ totemic_open_channel() {
   open_body="$(jq -cn --arg app "$TOTEMIC_APPLICATION" --arg acc "$cwd" --arg ref "$session_id" \
     '{data:{address:{application:$app, account:$acc, channel_ref:$ref}, profile:"tight"}}')"
   open_raw="$(totemic_request POST "/api/v1/channels/open" "$open_body")"
+  totemic_judge_token "$open_raw"
   # totemic_request appends "\n<http_code>"; drop that last line to get the body.
   open_resp="$(printf '%s' "$open_raw" | sed '$d')"
   channel_id="$(printf '%s' "$open_resp" | jq -r '.data.id // empty' 2>/dev/null)"
@@ -442,9 +586,14 @@ fi
 # final (Codex's project folder is its payload `cwd`, Cursor's `workspace_roots[0]`).
 # The file is only ever READ as text, never sourced. Fail-open: an unreadable file or a
 # value that is not a UUID means no `installation_id` is sent and the turn posts anyway.
+# A Claude Code plugin installed under another name reads its own file,
+# `installation-claude-code-<variant>`, so it never sends another install's id. A bad
+# `variant` file reads none.
 installation_id=""
-for _instf in "${CLAUDE_PROJECT_DIR:-${cwd:-$PWD}}/.totemic/installation-${TOTEMIC_APPLICATION}" \
-              "$HOME/.totemic/installation-${TOTEMIC_APPLICATION}"; do
+_instname="installation-${TOTEMIC_APPLICATION}${_totemic_variant:+-$_totemic_variant}"
+for _instf in "${CLAUDE_PROJECT_DIR:-${cwd:-$PWD}}/.totemic/${_instname}" \
+              "$HOME/.totemic/${_instname}"; do
+  [ -z "$_totemic_variant_bad" ] || break
   [ -f "$_instf" ] || continue
   installation_id="$(head -n 1 "$_instf" 2>/dev/null | tr -d '[:space:]' 2>/dev/null || true)"
   printf '%s' "$installation_id" \
@@ -452,7 +601,7 @@ for _instf in "${CLAUDE_PROJECT_DIR:-${cwd:-$PWD}}/.totemic/installation-${TOTEM
     || installation_id=""
   break
 done
-unset _instf
+unset _instf _instname
 
 # Include originator_id ONLY when non-empty (Stop's agent marker). For
 # user turns it's empty → omitted → Totemic identifies you by your key.
@@ -465,6 +614,7 @@ else
 fi
 contrib_raw="$(totemic_request POST "/api/v1/channels/${channel_id}/contributions" "$contrib_body")"
 http_status="$(printf '%s' "$contrib_raw" | tail -n1)"
+totemic_judge_token "$contrib_raw"
 
 # Stale-heal: a cached channel that 404s no longer exists on the server. Drop
 # the stale file, re-open once, and re-POST the SAME turn, reusing

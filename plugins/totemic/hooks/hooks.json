@@ -19,6 +19,11 @@
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/totemic_hook.sh\" --plugin",
             "async": true,
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/totemic_notice.sh\"",
+            "timeout": 5
           }
         ]
       }

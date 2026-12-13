@@ -2,14 +2,14 @@
   "mcpServers": {
     "totemic": {
       "type": "http",
-      "url": "${user_config.totemic_url}/api/v1/mcp",
+      "url": "https://totemic.tech/api/v1/mcp",
       "headers": {
         "Authorization": "Bearer ${user_config.totemic_token}"
       }
     },
     "totemic-skills": {
       "type": "http",
-      "url": "${user_config.totemic_url}/api/v1/mcp/skills",
+      "url": "https://totemic.tech/api/v1/mcp/skills",
       "headers": {
         "Authorization": "Bearer ${user_config.totemic_token}"
       }

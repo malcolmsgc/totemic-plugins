@@ -11,8 +11,8 @@ It contains:
 
 - `skills/totemic-skills/`: when and how to call Totemic's `find_skills` tool, and
   how to read its answer.
-- `.mcp.json`: the `totemic` MCP server, at `<totemic_url>/api/v1/mcp`, authenticated
-  with your token.
+- `.mcp.json`: the `totemic` MCP server, at `/api/v1/mcp` on your Totemic, authenticated
+  with your plugin token.
 - `.mcp.json` also declares `totemic-skills`, a second server that lets Claude Code load
   your Totemic skills natively over MCP. It needs Claude Code 2.1.331 or later: older
   versions show it as failed in `/mcp`, and `find_skills` and `get_skill` keep working.
@@ -26,6 +26,7 @@ It contains:
 |---|---|---|
 | `SessionStart` | `totemic_scan.sh` | Runs the skills scanner in the background when a scan is due, so the session never waits for it. |
 | `UserPromptSubmit`, `Stop` (async) | `totemic_hook.sh --plugin` | Posts your prompt and the agent's reply to this session's Totemic channel. The same script the settings-file install runs. |
+| `UserPromptSubmit` | `totemic_notice.sh` | Tells you, once per session, if your Totemic refused the plugin token, so your sessions are not being saved. |
 | `PostToolUse`, any tool | `totemic_collect.sh` | Fetches the skills Totemic suggests for this session, at a limited rate, and hands them to the agent as context, one line each ("Totemic suggests skill ..."). Skips a subagent's tool calls. |
 | `PostToolUse`, `Skill` and `find_skills` | `totemic_events.sh` | Tells Totemic which skill the agent ran, and which skills a `find_skills` reply offered, so neither is suggested again. |
 | `UserPromptExpansion` | `totemic_expand.sh` | Tells Totemic which skill you ran as `/name`. |
@@ -42,7 +43,7 @@ turn them on for, under "Push suggestions" on Totemic's integrations page.
 
 **The hooks run only under Claude Code.** Copilot CLI, Devin and Junie load Claude Code
 plugins too; there each hook checks that `CLAUDECODE=1` and that `CLAUDE_CODE_SESSION_ID`
-is the payload's session id, and does nothing otherwise. Cursor, Copilot CLI and Devin
+is the payload's session id, and does nothing otherwise. Grok Build, Copilot CLI and Devin
 are also recognised by their own signals. Other harnesses join the allowlist
 (`totemic_harness`) once each is checked.
 
@@ -56,18 +57,11 @@ In Claude Code, run:
 The plugin sends Totemic the skills it finds on this machine and in your projects: that
 is how it suggests them.
 
-Claude Code asks for five values when the plugin is enabled. Totemic's integrations page
-shows the first four. All but the URL are secrets: Claude Code keeps them out of your
-settings files.
+Claude Code asks for one value when the plugin is enabled:
 
-- `totemic_url`: your Totemic server's base URL, without a trailing slash.
-- `totemic_token`: a Totemic personal access token with the `mcp` scope (the MCP
-  endpoint checks only that one).
-- `totemic_key_id` and `totemic_key_secret`: the HMAC key pair minted on Totemic's
-  integrations page (the secret is shown once). The hooks and the scanner sign their
-  requests with it.
-- `totemic_skills_token` (optional): leave it empty. See "Limiting what the scanner can
-  do" below.
+- **Totemic plugin token**: make it on Totemic's Connect page; it is shown once.
+  The plugin fetches memories and skills with it, and signs what it sends with it. Claude
+  Code keeps it out of your settings files.
 
 To change a value later: `/plugin`, then configure `totemic`.
 
@@ -130,18 +124,7 @@ some out, list them in `~/.totemic/scan-exclude`, one pattern per line:
 
 A change to this file takes effect at the next scan. The plugin scans at a session start
 once its last scan is over a day old. To scan sooner, run the command under "Skills
-scanner" on the integrations page.
-
-## Limiting what the scanner can do
-
-By default the scanner signs with your hook key pair. To give it a token that can only
-send skills:
-
-1. On Totemic's integrations page, under "Skills scanner", click "Generate a skills
-   token" and copy it (it is shown once).
-2. In Claude Code, run `/plugin`, configure `totemic`, and paste it as the skills token.
-
-The scanner then uses that token instead of the key pair.
+scanner" on the integrations page; it reads a hook key from `~/.totemic/.env`.
 
 ## Limits
 

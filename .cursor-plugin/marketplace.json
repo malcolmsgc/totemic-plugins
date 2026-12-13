@@ -1,0 +1,13 @@
+{
+  "name": "totemic",
+  "owner": {
+    "name": "Totemic"
+  },
+  "plugins": [
+    {
+      "name": "totemic",
+      "source": "./plugins/totemic-agent",
+      "description": "Totemic's tools for your memory, shared channels and your skills."
+    }
+  ]
+}

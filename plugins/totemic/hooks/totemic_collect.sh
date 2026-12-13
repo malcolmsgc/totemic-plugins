@@ -19,16 +19,35 @@
 #   - No cached channel (the capture hook has not posted yet): nothing to fetch.
 #   - Peek, then acknowledge: it acks the ids it printed last time (0.5 s cap), then
 #     fetches (1 s cap). A line printed but lost to a kill is not acked, so it comes back.
+# Under Codex (--harness codex) and Grok Build (--harness grok-build) the guard reads the
+# payload with jq, since their environment names no session; the rest is the same. Grok
+# Build has no plugin data folder, so its state lives in ~/.totemic/grok-build/data, and
+# its output is {"additional_context": ...}.
 # Exits 0 on every path and prints nothing but the hook output.
 
 in="$(cat 2> /dev/null)"
-[ -n "${CLAUDE_PLUGIN_DATA:-}" ] && [ "${CLAUDECODE:-}" = "1" ] || exit 0
+claim=""
+case " $* " in
+  *" --harness codex "*) claim="codex" ;;
+  *" --harness grok-build "*)
+    [ -n "${HOME:-}" ] || exit 0
+    claim="grok-build" CLAUDE_PLUGIN_DATA="${HOME}/.totemic/grok-build/data"
+    ;;
+  *" --harness "*) exit 0 ;;
+esac
+[ -n "${CLAUDE_PLUGIN_DATA:-}" ] || exit 0
+[ -n "$claim" ] || [ "${CLAUDECODE:-}" = "1" ] || exit 0
 . "$(dirname "${BASH_SOURCE[0]}")/totemic_lib.sh" 2> /dev/null || exit 0
 
-harness="$(totemic_harness "$in")"
+harness="$(totemic_harness "$in" "$claim")"
 [ -n "$harness" ] || exit 0
 case "$in" in *'"agent_id"'*) exit 0 ;; esac
-sid="$CLAUDE_CODE_SESSION_ID"   # equal to the payload's session_id (totemic_harness)
+if [ "$harness" != "claude-code" ]; then
+  sid="$(totemic_session_id "$in" "$harness")"
+  [ -n "$sid" ] || exit 0
+else
+  sid="$CLAUDE_CODE_SESSION_ID"   # equal to the payload's session_id (totemic_harness)
+fi
 
 state="${CLAUDE_PLUGIN_DATA}/state"
 [ -d "$state" ] || mkdir -p "$state" 2> /dev/null || exit 0
@@ -73,7 +92,7 @@ rmdir "$lock" 2> /dev/null
 
 channel="$(totemic_cached_channel "$sid")"
 [ -n "$channel" ] || exit 0
-totemic_setup || exit 0
+totemic_setup_for "$harness" || exit 0
 
 # ---- prune: sessions untouched for 14 days (a find error never blocks the call) ----
 find "$state" -maxdepth 1 -name '*.*' -mtime +14 -delete 2> /dev/null || true
@@ -109,8 +128,12 @@ case "$items" in
 esac
 [ -n "$items" ] && [ "$items" != "[]" ] || exit 0
 
-out="$(printf '%s' "$items" | jq -c '{hookSpecificOutput: {hookEventName: "PostToolUse",
-  additionalContext: (map(.line) | join("\n") | .[0:10000])}}' 2> /dev/null)" || exit 0
+if [ "$harness" = "grok-build" ]; then
+  out="$(printf '%s' "$items" | jq -c '{additional_context: (map(.line) | join("\n") | .[0:10000])}' 2> /dev/null)" || exit 0
+else
+  out="$(printf '%s' "$items" | jq -c '{hookSpecificOutput: {hookEventName: "PostToolUse",
+    additionalContext: (map(.line) | join("\n") | .[0:10000])}}' 2> /dev/null)" || exit 0
+fi
 printf '%s\n' "$out"
 printf '%s' "$items" | jq -c 'map(.id)' > "$acks" 2> /dev/null
 exit 0

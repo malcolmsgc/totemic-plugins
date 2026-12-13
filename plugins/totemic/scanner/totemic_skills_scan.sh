@@ -6,18 +6,13 @@
 # request per skill.
 #
 #   curl -fsSL <host>/api/v1/skills/scanner | \
-#     TOTEMIC_HOST=<host> TOTEMIC_SKILLS_TOKEN=<tp_...> bash -s -- [--dry-run] [PROJECT_DIR ...]
+#     TOTEMIC_HOST=<host> TOTEMIC_KEY_ID=<id> TOTEMIC_KEY_SECRET=<secret> bash -s -- [--dry-run] [PROJECT_DIR ...]
 #
-# or, signing each request with an API key pair instead of a skills token:
-#
-#   curl -fsSL <host>/api/v1/skills/scanner | \
-#     TOTEMIC_HOST=<host> TOTEMIC_KEY_ID=<id> TOTEMIC_KEY_SECRET=<secret> bash -s -- [PROJECT_DIR ...]
-#
-# A skills token wins when both are set. PROJECT_DIR defaults to the git toplevel of the
-# working directory, if there is one.
-# Needs `jq` and `curl`, and `uuidgen` or else `od`; with a key pair, also `openssl` (and
-# `perl` with Digest::SHA when present, see below). Runs on macOS bash 3.2 (no globstar,
-# no associative arrays).
+# Each request is signed with the API key pair. PROJECT_DIR defaults to the git toplevel
+# of the working directory, if there is one.
+# Needs `jq`, `curl` and `openssl`, and `uuidgen` or else `od` (`perl` with Digest::SHA
+# is used when present, see below). Runs on macOS bash 3.2 (no globstar, no associative
+# arrays).
 #
 # What it finds:
 #
@@ -84,15 +79,14 @@
 # outcome (429, transport error, 5xx, an unreadable source) skips that call, so a partial
 # scan never retires anything.
 #
-# A 401 or 403 (the token or key is revoked, or the token is not a skills token) stops the run
-# at the first skill.
+# A 401 or 403 (the key is revoked, or may not sign requests) stops the run at the first
+# skill.
 #
-# The token is never on a command line (where `ps` would show it): the authorization header is
-# written to a file in the run's temp dir (mode 600) and passed to curl as `-H @file`. With a
-# key pair, the signature and timestamp headers go the same way, rewritten for each request.
-# The signature is computed in `perl`, which reads the secret from its environment, so neither
-# the secret nor the signing key (its SHA-256) is on a command line. Without `perl`, `openssl`
-# signs, with the signing key as an argument.
+# The signature and timestamp headers are never on a command line (where `ps` would show
+# them): they are written to a file in the run's temp dir (mode 600), rewritten for each
+# request, and passed to curl as `-H @file`. The signature is computed in `perl`, which reads
+# the secret from its environment, so neither the secret nor the signing key (its SHA-256) is
+# on a command line. Without `perl`, `openssl` signs, with the signing key as an argument.
 #
 # Excluding skills: ~/.totemic/scan-exclude holds one shell glob per line; `#` comment lines
 # and blank lines are ignored, and a leading `~/` stands for your home directory. A skill
@@ -127,15 +121,12 @@ command -v uuidgen >/dev/null 2>&1 || { command -v od >/dev/null 2>&1 && [ -r /d
 
 HOST="${TOTEMIC_HOST:-}"
 HOST="${HOST%/}"
-TOKEN="${TOTEMIC_SKILLS_TOKEN:-}"
 KEY_ID="${TOTEMIC_KEY_ID:-}"
-MODE=bearer
-if [ -z "$TOKEN" ] && [ -n "$KEY_ID" ] && [ -n "${TOTEMIC_KEY_SECRET:-}" ]; then MODE=hmac; fi
 if [ "$DRY" = 0 ]; then
   [ -n "$HOST" ] || usage_fail "TOTEMIC_HOST is not set"
-  [ -n "$TOKEN" ] || [ "$MODE" = hmac ] ||
-    usage_fail "set TOTEMIC_SKILLS_TOKEN, or TOTEMIC_KEY_ID and TOTEMIC_KEY_SECRET"
-  [ "$MODE" = bearer ] || command -v openssl >/dev/null 2>&1 ||
+  [ -n "$KEY_ID" ] && [ -n "${TOTEMIC_KEY_SECRET:-}" ] ||
+    usage_fail "set TOTEMIC_KEY_ID and TOTEMIC_KEY_SECRET"
+  command -v openssl >/dev/null 2>&1 ||
     usage_fail "openssl is required to sign with TOTEMIC_KEY_ID, but not installed"
 fi
 
@@ -653,13 +644,9 @@ totemic_hmac() {
 
 HEX64='^[0-9a-f]{64}$'
 
-# The headers go to curl as a file, so neither the token nor the key is ever on an argv.
-# printf is a builtin.
+# The headers go to curl as a file, so the signature is never on an argv. printf is a
+# builtin.
 AUTH_HEADER="$T/auth-header"
-if [ "$MODE" = bearer ]; then
-  ( umask 077 && printf 'authorization: Bearer %s\n' "$TOKEN" > "$AUTH_HEADER" ) ||
-    usage_fail "cannot write the authorization header file"
-fi
 
 # sign_request <path> <body-file>: rewrites the header file with a fresh signature. The body
 # hash is taken over the file itself, the exact bytes curl sends (a trailing newline included).
@@ -674,7 +661,7 @@ sign_request() {
 }
 
 post_json() { # <path> <body-file> -> sets CODE; response in $T/resp
-  if [ "$MODE" = hmac ] && ! sign_request "$1" "$2"; then
+  if ! sign_request "$1" "$2"; then
     echo "totemic skills scanner: cannot sign the request" >&2
     CODE=000; return
   fi
@@ -704,13 +691,8 @@ while IFS= read -r rec <&3; do
       REJECTED=$((REJECTED + 1))
       jq -c '{provenance: .prov} + (if .location then {location: .location} else {} end)' <<< "$rec" >> "$T/rejected" ;;
     401|403)
-      if [ "$MODE" = hmac ]; then
-        echo "$CODE $file key rejected (revoked?): stopping"
-        STOPPED="key rejected"
-      else
-        echo "$CODE $file token rejected (revoked, or not a skills token?): stopping"
-        STOPPED="token rejected"
-      fi
+      echo "$CODE $file key rejected (revoked, or not a hook or plugin key?): stopping"
+      STOPPED="key rejected"
       FAILED=$((FAILED + 1)); break ;;
     429)
       echo "429 $file rate limited: stopping; run again later"

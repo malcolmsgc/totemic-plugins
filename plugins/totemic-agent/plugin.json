@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "totemic",
+  "version": "0.6.0",
+  "description": "Totemic for Codex and Grok Build. Gives the agent Totemic's tools to search your memory, work in shared channels, and find, register and manage your skills."
+}

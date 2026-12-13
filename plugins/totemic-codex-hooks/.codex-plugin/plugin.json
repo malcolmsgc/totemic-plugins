@@ -1,0 +1,5 @@
+{
+  "name": "totemic-hooks",
+  "version": "1.1.1",
+  "description": "Totemic's hooks for Codex. Posts your Codex sessions to Totemic as memory, hands the agent the skills Totemic suggests during a turn, and tells Totemic which skills the agent read."
+}

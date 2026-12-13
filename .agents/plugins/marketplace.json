@@ -1,0 +1,22 @@
+{
+  "name": "totemic",
+  "plugins": [
+    {
+      "name": "totemic",
+      "source": "./plugins/totemic-agent",
+      "category": "Productivity",
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      }
+    },
+    {
+      "name": "totemic-hooks",
+      "source": "./plugins/totemic-codex-hooks",
+      "category": "Productivity",
+      "policy": {
+        "installation": "AVAILABLE"
+      }
+    }
+  ]
+}

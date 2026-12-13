@@ -1,0 +1,52 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PLUGIN_ROOT}/hooks/totemic_hook.sh\" --plugin --harness codex",
+            "async": true,
+            "timeout": 10,
+            "statusMessage": "Totemic: save your prompt"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PLUGIN_ROOT}/hooks/totemic_hook.sh\" --plugin --harness codex",
+            "timeout": 10,
+            "statusMessage": "Totemic: save the reply"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(Bash|mcp__.+__find_skills)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PLUGIN_ROOT}/hooks/totemic_events.sh\" --harness codex",
+            "timeout": 5,
+            "statusMessage": "Totemic: note skill use"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PLUGIN_ROOT}/hooks/totemic_collect.sh\" --harness codex",
+            "timeout": 5,
+            "statusMessage": "Totemic: fetch skill suggestions"
+          }
+        ]
+      }
+    ]
+  }
+}
