@@ -20,7 +20,7 @@
 # patch = fix, no visible behaviour change · minor = new behaviour or request field
 # · major = the server must handle old and new differently.
 # The server parses this line: keep its exact one-line shape.
-TOTEMIC_HOOK_VERSION="1.8.0"
+TOTEMIC_HOOK_VERSION="1.10.0"
 
 # --version: answer BEFORE .env sourcing, the credential guards, the tool check and
 # the stdin read, so it works on a machine with none of those (and never blocks).
@@ -108,16 +108,56 @@ totemic_refused() {
   if [ -f "$record" ]; then IFS= read -r first 2> /dev/null < "$record" || true; fi
   [ "$first" != "$id" ] || return 0
   mkdir -p "$CLAUDE_PLUGIN_DATA" 2> /dev/null && printf '%s\n' "$id" 2> /dev/null > "$record" || true
+  # Saves fail because of the token now, so a waiting allowance notice would misstate why.
+  rm -f "${CLAUDE_PLUGIN_DATA}/allowance-full" 2> /dev/null || true
+}
+
+# totemic_allowance_full RESPONSE: the save was refused because the person's allowance is
+# full (403, code ALLOWANCE_FULL). Puts the server's text on record, in `allowance-full`
+# in the plugin's data directory, for totemic_notice.sh to show; claude-code only, the
+# harness that has a notice hook. It keeps no new record while `allowance-full.shown`,
+# which the notice hook makes when it shows the text, is under a day old, so the text does
+# not come back every turn. The text loses its control characters (it ends up in a
+# terminal) and is cut to 600 characters; it is written to a temp file and renamed, so the
+# notice hook never reads half of it.
+totemic_allowance_full() {
+  [ "${TOTEMIC_APPLICATION:-}" = "claude-code" ] || return 0
+  local record="${CLAUDE_PLUGIN_DATA}/allowance-full" text
+  [ -z "$(find "${record}.shown" -maxdepth 0 -mmin -1440 2> /dev/null)" ] || return 0
+  text="$(printf '%s' "$1" | sed '$d' | jq -r 'select(.errors[0].code == "ALLOWANCE_FULL")
+    | .errors[0].detail // empty | strings | gsub("[\u0001-\u001f\u007f-\u009f]"; "") | .[0:600]' 2> /dev/null)"
+  [ -n "$text" ] || return 0
+  mkdir -p "$CLAUDE_PLUGIN_DATA" 2> /dev/null || return 0
+  printf '%s' "$text" > "${record}.tmp.$$" 2> /dev/null \
+    && mv "${record}.tmp.$$" "$record" 2> /dev/null \
+    || rm -f "${record}.tmp.$$" 2> /dev/null || true
+}
+
+# totemic_allowance_ok RESPONSE: a turn was saved, so the allowance is not full. Clears a
+# notice still waiting and the once-a-day marker, so a refusal that comes later is told.
+# Called for the contributions POST only: opening a channel succeeds on a full allowance.
+totemic_allowance_ok() {
+  [ -n "$_totemic_plugin" ] && [ -z "$_totemic_grok" ] || return 0
+  case "$(printf '%s' "$1" | tail -n1)" in
+    2??) rm -f "${CLAUDE_PLUGIN_DATA}/allowance-full" "${CLAUDE_PLUGIN_DATA}/allowance-full.shown" 2> /dev/null || true ;;
+  esac
 }
 
 # totemic_judge_token RESPONSE reads totemic_request's output: a refusal goes on record,
-# a success clears it, and any other answer says nothing about the token.
+# a success clears it, and any other answer says nothing about the token. A 403 for a
+# full allowance says nothing about the token either; it goes on record for its own
+# notice.
 totemic_judge_token() {
   [ -n "$_totemic_plugin" ] && [ -z "$_totemic_grok" ] || return 0
   case "$(printf '%s' "$1" | tail -n1)" in
     2??) rm -f "${CLAUDE_PLUGIN_DATA}/token-refused" 2> /dev/null || true ;;
     401) totemic_refused ;;
-    403) case "$1" in *KEY_CANNOT_SIGN*) totemic_refused ;; esac ;;
+    403)
+      case "$1" in
+        *KEY_CANNOT_SIGN*) totemic_refused ;;
+        *) totemic_allowance_full "$1" ;;
+      esac
+      ;;
   esac
 }
 
@@ -154,12 +194,14 @@ case " $* " in
     # ---- Codex mode ----
     # Run by the Codex hooks plugin, which ships totemic_lib.sh beside this file. The lib
     # checks the harness and reads the credentials (totemic_env_credentials: only
-    # ~/.totemic/.env; TOTEMIC_* from the environment are ignored). A missing value exits
+    # ~/.totemic/.env, or .env.<variant> when the plugin has a `variant` file; TOTEMIC_* from
+    # the environment are ignored). A missing value exits
     # quietly. Comes before the --plugin arm, which would otherwise claim the call.
     . "$(dirname "${BASH_SOURCE[0]}")/totemic_lib.sh" 2>/dev/null || exit 0
     TOTEMIC_APPLICATION="$(totemic_harness "$_totemic_input" codex)"
     [ -n "$TOTEMIC_APPLICATION" ] && [ -n "${CLAUDE_PLUGIN_DATA:-}" ] || exit 0
     totemic_setup_for codex || exit 0
+    _totemic_variant="$TOTEMIC_VARIANT"
     TOTEMIC_STATE_DIR="${CLAUDE_PLUGIN_DATA}/channels"
     TOTEMIC_TIMEOUT=2
     _totemic_plugin=1
@@ -168,14 +210,15 @@ case " $* " in
     # ---- Grok Build mode ----
     # Run from ~/.cursor/hooks.json, as the Grok Build installer writes it, with
     # --cursor-event naming the event; totemic_lib.sh sits beside this file. Credentials as
-    # in Codex mode. The channel cache lives in ~/.totemic/grok-build/data, where the
+    # in Codex mode. The channel cache lives in <this folder>/data, where the
     # other Grok Build hooks read it.
     [ -n "${HOME:-}" ] || exit 0
     . "$(dirname "${BASH_SOURCE[0]}")/totemic_lib.sh" 2>/dev/null || exit 0
     [ -n "$(totemic_harness "$_totemic_input" grok-build)" ] || exit 0
     totemic_setup_for grok-build || exit 0
+    _totemic_variant="$TOTEMIC_VARIANT"
     TOTEMIC_APPLICATION="cursor"
-    TOTEMIC_STATE_DIR="${HOME}/.totemic/grok-build/data/channels"
+    TOTEMIC_STATE_DIR="${TOTEMIC_LIB_DIR}/data/channels"
     TOTEMIC_TIMEOUT=2
     _totemic_plugin=1
     _totemic_grok=1
@@ -615,6 +658,7 @@ fi
 contrib_raw="$(totemic_request POST "/api/v1/channels/${channel_id}/contributions" "$contrib_body")"
 http_status="$(printf '%s' "$contrib_raw" | tail -n1)"
 totemic_judge_token "$contrib_raw"
+totemic_allowance_ok "$contrib_raw"
 
 # Stale-heal: a cached channel that 404s no longer exists on the server. Drop
 # the stale file, re-open once, and re-POST the SAME turn, reusing
@@ -626,7 +670,9 @@ if [ "$http_status" = "404" ] && [ "$from_cache" = "1" ]; then
   channel_id=""
   totemic_open_channel
   if [ -n "$channel_id" ]; then
-    totemic_request POST "/api/v1/channels/${channel_id}/contributions" "$contrib_body" >/dev/null
+    contrib_raw="$(totemic_request POST "/api/v1/channels/${channel_id}/contributions" "$contrib_body")"
+    totemic_judge_token "$contrib_raw"
+    totemic_allowance_ok "$contrib_raw"
   fi
 fi
 

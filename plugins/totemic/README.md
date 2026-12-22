@@ -26,7 +26,7 @@ It contains:
 |---|---|---|
 | `SessionStart` | `totemic_scan.sh` | Runs the skills scanner in the background when a scan is due, so the session never waits for it. |
 | `UserPromptSubmit`, `Stop` (async) | `totemic_hook.sh --plugin` | Posts your prompt and the agent's reply to this session's Totemic channel. The same script the settings-file install runs. |
-| `UserPromptSubmit` | `totemic_notice.sh` | Tells you, once per session, if your Totemic refused the plugin token, so your sessions are not being saved. |
+| `UserPromptSubmit` | `totemic_notice.sh` | Tells you, once per session, if your Totemic refused the plugin token, so your sessions are not being saved. Also shows you Totemic's message, at most once a day, if it refused to save a turn because your allowance is full. |
 | `PostToolUse`, any tool | `totemic_collect.sh` | Fetches the skills Totemic suggests for this session, at a limited rate, and hands them to the agent as context, one line each ("Totemic suggests skill ..."). Skips a subagent's tool calls. |
 | `PostToolUse`, `Skill` and `find_skills` | `totemic_events.sh` | Tells Totemic which skill the agent ran, and which skills a `find_skills` reply offered, so neither is suggested again. |
 | `UserPromptExpansion` | `totemic_expand.sh` | Tells Totemic which skill you ran as `/name`. |

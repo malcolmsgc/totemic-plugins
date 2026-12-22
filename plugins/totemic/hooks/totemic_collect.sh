@@ -21,8 +21,9 @@
 #     fetches (1 s cap). A line printed but lost to a kill is not acked, so it comes back.
 # Under Codex (--harness codex) and Grok Build (--harness grok-build) the guard reads the
 # payload with jq, since their environment names no session; the rest is the same. Grok
-# Build has no plugin data folder, so its state lives in ~/.totemic/grok-build/data, and
-# its output is {"additional_context": ...}.
+# Build has no plugin data folder, so its state lives in <this script's folder>/data
+# (~/.totemic/grok-build/data, or grok-build-<variant>/data), and its output is
+# {"additional_context": ...}.
 # Exits 0 on every path and prints nothing but the hook output.
 
 in="$(cat 2> /dev/null)"
@@ -31,13 +32,15 @@ case " $* " in
   *" --harness codex "*) claim="codex" ;;
   *" --harness grok-build "*)
     [ -n "${HOME:-}" ] || exit 0
-    claim="grok-build" CLAUDE_PLUGIN_DATA="${HOME}/.totemic/grok-build/data"
+    claim="grok-build" CLAUDE_PLUGIN_DATA="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2> /dev/null && pwd)/data"
     ;;
   *" --harness "*) exit 0 ;;
 esac
 [ -n "${CLAUDE_PLUGIN_DATA:-}" ] || exit 0
 [ -n "$claim" ] || [ "${CLAUDECODE:-}" = "1" ] || exit 0
 . "$(dirname "${BASH_SOURCE[0]}")/totemic_lib.sh" 2> /dev/null || exit 0
+# A refused variant leaves the folder as it was: decide before any state file is made.
+[ -z "$claim" ] || [ "$claim" = "claude-code" ] || totemic_resolve_variant "$claim" || exit 0
 
 harness="$(totemic_harness "$in" "$claim")"
 [ -n "$harness" ] || exit 0

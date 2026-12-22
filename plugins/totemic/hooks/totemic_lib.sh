@@ -105,13 +105,62 @@ totemic_session_id() {
   return 0
 }
 
+# totemic_variant FILE reads a `variant` file: the whole file is one lowercase word, with
+# or without one trailing newline. Read as text, never sourced. Prints the word and returns 0
+# when the file is valid; prints nothing and returns 0 when there is no such file; returns 1
+# for anything else (empty, a capital, two lines, a directory, an unreadable file).
+totemic_variant() {
+  local file="$1" word="" size
+  # A dangling symlink is a file that cannot be read, not an absent one.
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  [ -f "$file" ] && [ -r "$file" ] || return 1
+  IFS= read -r word 2> /dev/null < "$file" || true
+  size="$(wc -c < "$file" 2> /dev/null | tr -d ' ' || true)"
+  [[ $word =~ ^[a-z]+$ ]] || return 1
+  [ "$size" = "${#word}" ] || [ "$size" = "$((${#word} + 1))" ] || return 1
+  printf '%s\n' "$word"
+}
+
+# totemic_resolve_variant codex|grok-build sets TOTEMIC_VARIANT from the harness's `variant`
+# file (Codex ${TOTEMIC_LIB_DIR}/../variant, Grok Build ${TOTEMIC_LIB_DIR}/variant). Returns 1,
+# with TOTEMIC_VARIANT empty, when the harness has no right to send:
+#   - a bad variant file;
+#   - for Grok Build, no variant file in a folder not named exactly `grok-build`.
+# No variant file otherwise means prod. Scripts that keep state call this BEFORE they touch
+# any file, so a refused folder is left as it was.
+totemic_resolve_variant() {
+  local vfile
+  TOTEMIC_VARIANT=""
+  case "${1:-}" in
+    codex) vfile="${TOTEMIC_LIB_DIR}/../variant" ;;
+    grok-build) vfile="${TOTEMIC_LIB_DIR}/variant" ;;
+    *) return 1 ;;
+  esac
+  TOTEMIC_VARIANT="$(totemic_variant "$vfile")" || { TOTEMIC_VARIANT=""; return 1; }
+  if [ "$1" = "grok-build" ] && [ -z "$TOTEMIC_VARIANT" ] && [ "${TOTEMIC_LIB_DIR##*/}" != "grok-build" ]; then
+    return 1
+  fi
+  return 0
+}
+
 # Sets the URL, the HMAC pair and the hook version for HARNESS: Claude Code's
 # from totemic_setup, Codex's and Grok Build's from totemic_env_credentials. Returns 1 when
 # a value or a tool is missing.
+#   - Codex and Grok Build also resolve their variant here (totemic_resolve_variant), so
+#     every script that calls this is covered.
+#   - A bad variant returns 1 and never reads ~/.totemic/.env. A good one sets
+#     TOTEMIC_VARIANT and reads ~/.totemic/.env.<variant> only.
+#   - Their URL and key variables are cleared first, so a refusal never leaves a value the
+#     environment brought in.
 totemic_setup_for() {
+  TOTEMIC_VARIANT=""
   case "${1:-}" in
     claude-code) totemic_setup ;;
-    codex | grok-build) totemic_env_credentials && totemic_tools ;;
+    codex | grok-build)
+      TOTEMIC_BASE_URL="" TOTEMIC_KEY_ID="" TOTEMIC_KEY_SECRET=""
+      totemic_resolve_variant "$1" || return 1
+      totemic_env_credentials "$TOTEMIC_VARIANT" && totemic_tools
+      ;;
     *) return 1 ;;
   esac
 }
@@ -125,9 +174,16 @@ totemic_setup_for() {
 #   - The file is dot-sourced in a subshell, with `set +u` so a value naming an unset
 #     variable stays fail-open, and its output discarded. The subshell hands the three
 #     values back NUL-separated on a pipe, never on stdout or stderr.
+#   - totemic_env_credentials [VARIANT]: no VARIANT reads ~/.totemic/.env; a VARIANT reads
+#     ~/.totemic/.env.<VARIANT> and nothing else, so a missing variant file never falls back
+#     to prod's key.
 # Returns 1 when the file or a value is missing.
 totemic_env_credentials() {
   local file="${HOME:-}/.totemic/.env"
+  if [ -n "${1:-}" ]; then
+    [[ $1 =~ ^[a-z]+$ ]] || return 1
+    file="${file}.$1"
+  fi
   TOTEMIC_BASE_URL="" TOTEMIC_KEY_ID="" TOTEMIC_KEY_SECRET=""
   [ -n "${HOME:-}" ] && [ -f "$file" ] || return 1
   {
